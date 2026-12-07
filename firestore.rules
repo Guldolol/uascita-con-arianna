@@ -1,0 +1,148 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isGuidoOwner() {
+      return isSignedIn() &&
+        request.auth.token.email == 'guidomontanari2001@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isValidTimeSlot(slot) {
+      return slot is string && slot in [
+        'pranzo',
+        'pomeriggio',
+        'aperitivo',
+        'cena',
+        'tutto_il_giorno',
+        'personalizzato'
+      ];
+    }
+
+    function isValidCustomTimes(data) {
+      return (
+        data.timeSlot != 'personalizzato' &&
+        !('customStartTime' in data) &&
+        !('customEndTime' in data)
+      ) || (
+        data.timeSlot == 'personalizzato' &&
+        ('customStartTime' in data) &&
+        ('customEndTime' in data) &&
+        data.customStartTime is string &&
+        data.customEndTime is string &&
+        data.customStartTime.size() == 5 &&
+        data.customEndTime.size() == 5 &&
+        data.customStartTime.matches('^\\d{2}:\\d{2}$') &&
+        data.customEndTime.matches('^\\d{2}:\\d{2}$') &&
+        data.customStartTime < data.customEndTime
+      );
+    }
+
+    function isValidResponseCreate(data) {
+      return data.keys().hasAll([
+          'friendName',
+          'dates',
+          'timeSlot',
+          'note',
+          'createdAt',
+          'syncedToCalendar'
+        ]) &&
+        data.keys().hasOnly([
+          'friendName',
+          'dates',
+          'timeSlot',
+          'customStartTime',
+          'customEndTime',
+          'note',
+          'createdAt',
+          'syncedToCalendar'
+        ]) &&
+        data.friendName is string &&
+        data.friendName.size() >= 1 &&
+        data.friendName.size() <= 60 &&
+        data.dates is list &&
+        data.dates.size() >= 1 &&
+        data.dates.size() <= 31 &&
+        data.dates[0] is string &&
+        data.dates[0].size() == 10 &&
+        data.dates[0].matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        isValidTimeSlot(data.timeSlot) &&
+        isValidCustomTimes(data) &&
+        data.note is string &&
+        data.note.size() <= 240 &&
+        data.createdAt == request.time &&
+        data.syncedToCalendar == false;
+    }
+
+    function isValidResponseSyncUpdate(newData, oldData) {
+      return newData.keys().hasAll([
+          'friendName',
+          'dates',
+          'timeSlot',
+          'note',
+          'createdAt',
+          'syncedToCalendar',
+          'syncedAt',
+          'calendarEvents'
+        ]) &&
+        newData.keys().hasOnly([
+          'friendName',
+          'dates',
+          'timeSlot',
+          'customStartTime',
+          'customEndTime',
+          'note',
+          'createdAt',
+          'syncedToCalendar',
+          'syncedAt',
+          'calendarEvents'
+        ]) &&
+        newData.diff(oldData).affectedKeys().hasOnly([
+          'syncedToCalendar',
+          'syncedAt',
+          'calendarEvents'
+        ]) &&
+        newData.friendName == oldData.friendName &&
+        newData.dates == oldData.dates &&
+        newData.timeSlot == oldData.timeSlot &&
+        newData.note == oldData.note &&
+        newData.createdAt == oldData.createdAt &&
+        newData.syncedToCalendar == true &&
+        newData.syncedAt == request.time &&
+        newData.calendarEvents is list &&
+        newData.calendarEvents.size() >= 1 &&
+        newData.calendarEvents.size() <= 31 &&
+        newData.calendarEvents[0] is map;
+    }
+
+    match /responses/{responseId} {
+      allow get: if isGuidoOwner() && isValidId(responseId);
+      allow list: if isGuidoOwner();
+      allow create: if isValidId(responseId) && isValidResponseCreate(incoming());
+      allow update: if isGuidoOwner() &&
+        isValidId(responseId) &&
+        isValidResponseSyncUpdate(incoming(), existing());
+      allow delete: if isGuidoOwner() && isValidId(responseId);
+    }
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "entities": {
+    "HangoutResponse": {
+      "title": "HangoutResponse",
+      "description": "Disponibilità inviata da un amico con i giorni proposti per incontrare Guido.",
+      "type": "object",
+      "properties": {
+        "friendName": {
+          "type": "string",
+          "description": "Nome dell'amico che invia la disponibilità.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "dates": {
+          "type": "array",
+          "description": "Elenco ordinato di date ISO YYYY-MM-DD scelte sul calendario."
+        },
+        "timeSlot": {
+          "type": "string",
+          "description": "Fascia oraria preferita per l'uscita.",
+          "enum": [
+            "pranzo",
+            "pomeriggio",
+            "aperitivo",
+            "cena",
+            "tutto_il_giorno",
+            "personalizzato"
+          ]
+        },
+        "customStartTime": {
+          "type": "string",
+          "description": "Orario di inizio personalizzato (HH:MM).",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "maxLength": 5
+        },
+        "customEndTime": {
+          "type": "string",
+          "description": "Orario di fine personalizzato (HH:MM).",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "maxLength": 5
+        },
+        "note": {
+          "type": "string",
+          "description": "Nota facoltativa con un'idea per l'uscita.",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server di invio della risposta."
+        },
+        "syncedToCalendar": {
+          "type": "boolean",
+          "description": "Indica se gli eventi sono stati creati su Google Calendar di Guido."
+        },
+        "syncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server della sincronizzazione su Google Calendar."
+        },
+        "calendarEvents": {
+          "type": "array",
+          "description": "Riferimenti agli eventi creati su Google Calendar."
+        }
+      },
+      "required": [
+        "friendName",
+        "dates",
+        "timeSlot",
+        "note",
+        "createdAt",
+        "syncedToCalendar"
+      ]
+    }
+  },
+  "firestore": {
+    "/responses/{responseId}": {
+      "schema": {
+        "$ref": "#/entities/HangoutResponse"
+      },
+      "description": "Proposte di disponibilità inviate dagli ospiti esclusivamente per il calendario di Guido."
+    }
+  }
+}

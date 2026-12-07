@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import type { User } from 'firebase/auth';
-import { AlertCircle, CalendarPlus, Check, Copy, Lock } from 'lucide-react';
+import { AlertCircle, CalendarPlus, Download, Lock } from 'lucide-react';
 import type { GoogleCalendarEventItem, HangoutResponse } from '../types';
-import { OWNER_EMAIL } from '../utils/calendarLogic';
+import { buildIcsFeed, OWNER_EMAIL } from '../utils/calendarLogic';
 import { CalendarEventsPanel } from './CalendarEventsPanel';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { ResponsesHub } from './ResponsesHub';
@@ -12,7 +12,6 @@ interface GuidoHubProps {
   isConnected: boolean;
   isLoggingIn: boolean;
   authError: string | null;
-  pendingSummaryCount: number;
   responses: HangoutResponse[];
   isLoadingResponses: boolean;
   events: GoogleCalendarEventItem[];
@@ -32,7 +31,6 @@ export const GuidoHub: React.FC<GuidoHubProps> = ({
   isConnected,
   isLoggingIn,
   authError,
-  pendingSummaryCount,
   responses,
   isLoadingResponses,
   events,
@@ -47,24 +45,21 @@ export const GuidoHub: React.FC<GuidoHubProps> = ({
   onGoToPicker,
 }) => {
   const [ownerTab, setOwnerTab] = useState<'risposte' | 'calendar'>('risposte');
-  const [copiedFeed, setCopiedFeed] = useState(false);
 
-  const icsUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/calendar/uscite.ics`
-      : '/api/calendar/uscite.ics';
-
-  const handleCopyIcs = async () => {
-    try {
-      await navigator.clipboard.writeText(icsUrl);
-      setCopiedFeed(true);
-      window.setTimeout(() => setCopiedFeed(false), 2500);
-    } catch {
-      // Fallback ignored if clipboard blocked
-    }
+  const handleDownloadIcs = () => {
+    const icsContent = buildIcsFeed(responses, 'Europe/Rome');
+    const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'uscite-con-guido.ics';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
-  if (!isConnected) {
+  if (!user) {
     return (
       <div className="space-y-6">
         <section className="editorial-card rounded-2xl p-8 sm:p-10">
@@ -80,16 +75,8 @@ export const GuidoHub: React.FC<GuidoHubProps> = ({
               <span className="font-mono text-xs sm:text-sm font-medium text-[#2b1e21]">
                 {OWNER_EMAIL}
               </span>
-              . Accedi con questo account per creare concretamente gli eventi delle uscite sul tuo Google Calendar.
+              . Accedi con questo account per vedere le proposte ricevute e salvarle concretamente sul tuo Google Calendar.
             </p>
-
-            {pendingSummaryCount > 0 && (
-              <p className="mt-4 rounded-xl border border-[#e4b8c3] bg-[#fceef1] px-4 py-2.5 text-sm font-semibold text-[#6d1930] tabular-nums">
-                {pendingSummaryCount === 1
-                  ? '1 risposta degli ospiti è pronta per essere salvata sul tuo Google Calendar.'
-                  : `${pendingSummaryCount} risposte degli ospiti sono pronte per essere salvate sul tuo Google Calendar.`}
-              </p>
-            )}
 
             {authError && (
               <div
@@ -110,38 +97,6 @@ export const GuidoHub: React.FC<GuidoHubProps> = ({
             </div>
           </div>
         </section>
-
-        {/* Secondary ICS feed subscription box */}
-        <section className="editorial-card rounded-2xl p-5 sm:p-6">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <h2 className="font-display text-base font-semibold text-[#2b1e21]">
-                Feed iCalendar automatico (.ics)
-              </h2>
-              <p className="mt-0.5 text-xs sm:text-sm text-[#5e4b4f]">
-                Puoi anche abbonarti a questo indirizzo in Google Calendar (Altro calendario · Da URL) per ricevere automaticamente le proposte future.
-              </p>
-              <p className="mt-2 truncate font-mono text-xs text-[#856d72]">{icsUrl}</p>
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyIcs}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#dfccca] bg-[#fffdfc] px-4 py-2 text-xs font-semibold text-[#2b1e21] hover:bg-[#fcf4f5] transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
-            >
-              {copiedFeed ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-[#1f6f54]" aria-hidden="true" />
-                  URL copiato
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5 text-[#856d72]" aria-hidden="true" />
-                  Copia URL feed
-                </>
-              )}
-            </button>
-          </div>
-        </section>
       </div>
     );
   }
@@ -150,8 +105,8 @@ export const GuidoHub: React.FC<GuidoHubProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Batch sync banner when guests submitted dates */}
-      {pendingResponses.length > 0 && (
+      {/* Batch sync banner when connected and guests submitted dates */}
+      {isConnected && pendingResponses.length > 0 && (
         <div className="flex flex-col gap-4 rounded-2xl border border-[#e4b8c3] bg-[#fceef1]/90 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="font-display text-base font-semibold text-[#2b1e21]">
@@ -203,26 +158,21 @@ export const GuidoHub: React.FC<GuidoHubProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={handleCopyIcs}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6e575b] hover:text-[#9f2b48] transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {copiedFeed ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-[#1f6f54]" aria-hidden="true" />
-                URL .ics copiato
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                Feed .ics
-              </>
-            )}
-          </button>
-          <span className="text-[#dfccca]" aria-hidden="true">
-            ·
-          </span>
+          {responses.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={handleDownloadIcs}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6e575b] hover:text-[#9f2b48] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Esporta .ics
+              </button>
+              <span className="text-[#dfccca]" aria-hidden="true">
+                ·
+              </span>
+            </>
+          )}
           <p className="font-mono text-xs text-[#856d72]">
             {user?.email ?? OWNER_EMAIL}
           </p>

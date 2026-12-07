@@ -12,7 +12,6 @@ import {
   deleteGoogleCalendarEvent,
   fetchGoogleCalendarEvents,
   fetchResponses,
-  fetchResponsesSummary,
   markResponseSynced,
   submitAvailabilityResponse,
 } from './services/api';
@@ -49,12 +48,11 @@ export default function App() {
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  // Summary count (public, non-sensitive) & owner-only full list
-  const [pendingSummaryCount, setPendingSummaryCount] = useState(0);
+  // Owner-only responses loaded from Cloud Firestore once Guido signs in
   const [responses, setResponses] = useState<HangoutResponse[]>([]);
   const [isLoadingResponses, setIsLoadingResponses] = useState(false);
 
-  // Guido's Google Auth & Calendar state
+  // Guido's Firebase Auth + in-memory Google Calendar OAuth state
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -78,60 +76,60 @@ export default function App() {
     }, 4500);
   }, []);
 
-  const loadSummary = useCallback(async () => {
-    try {
-      const summary = await fetchResponsesSummary();
-      setPendingSummaryCount(summary.pendingCount);
-    } catch (err) {
-      console.error('Errore riepilogo risposte:', err);
-    }
-  }, []);
+  const loadOwnerData = useCallback(
+    async (tokenOverride?: string | null): Promise<HangoutResponse[]> => {
+      const token = tokenOverride === undefined ? getAccessToken() : tokenOverride;
 
-  const loadOwnerData = useCallback(async (tokenOverride?: string): Promise<HangoutResponse[]> => {
-    const token = tokenOverride ?? getAccessToken();
-    if (!token) return [];
+      setIsLoadingResponses(true);
+      if (token) {
+        setIsLoadingEvents(true);
+      }
+      setCalendarError(null);
 
-    setIsLoadingResponses(true);
-    setIsLoadingEvents(true);
-    setCalendarError(null);
-
-    try {
-      const [list, events] = await Promise.all([
-        fetchResponses(token),
-        fetchGoogleCalendarEvents(token),
-      ]);
-      setResponses(list);
-      setPendingSummaryCount(list.filter((r) => !r.syncedToCalendar).length);
-      setCalendarEvents(events);
-      return list;
-    } catch (err: unknown) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
-        clearAccessToken();
-        setAccessToken(null);
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Sessione non valida. Accedi con l’account Google di Guido.';
-        setAuthError(message);
-        setCalendarError(message);
-      } else {
+      let loadedResponses: HangoutResponse[] = [];
+      try {
+        loadedResponses = await fetchResponses();
+        setResponses(loadedResponses);
+      } catch (err: unknown) {
+        console.error('Errore lettura risposte:', err);
         setCalendarError(
           err instanceof Error
             ? err.message
-            : 'Impossibile leggere i dati da Google Calendar.'
+            : 'Impossibile leggere le risposte salvate.'
         );
+      } finally {
+        setIsLoadingResponses(false);
       }
-      return [];
-    } finally {
-      setIsLoadingResponses(false);
-      setIsLoadingEvents(false);
-    }
-  }, []);
 
-  useEffect(() => {
-    loadSummary();
-  }, [loadSummary]);
+      if (token) {
+        try {
+          const events = await fetchGoogleCalendarEvents(token);
+          setCalendarEvents(events);
+        } catch (err: unknown) {
+          const status = (err as { status?: number })?.status;
+          if (status === 401 || status === 403) {
+            clearAccessToken();
+            setAccessToken(null);
+            const message =
+              'Sessione Google Calendar scaduta o permessi mancanti. Riaccedi per sincronizzare.';
+            setAuthError(message);
+            setCalendarError(message);
+          } else {
+            setCalendarError(
+              err instanceof Error
+                ? err.message
+                : 'Impossibile leggere gli eventi da Google Calendar.'
+            );
+          }
+        } finally {
+          setIsLoadingEvents(false);
+        }
+      }
+
+      return loadedResponses;
+    },
+    []
+  );
 
   useEffect(() => {
     const unsubscribe = initAuth(
@@ -139,10 +137,13 @@ export default function App() {
         setUser(authedUser);
         setAccessToken(token);
         setAuthError(null);
-        loadOwnerData(token);
+        void loadOwnerData(token);
       },
       () => {
+        setUser(null);
         setAccessToken(null);
+        setResponses([]);
+        setCalendarEvents([]);
       }
     );
     return () => unsubscribe();
@@ -180,7 +181,6 @@ export default function App() {
     setCalendarEvents([]);
     setCalendarError(null);
     setAuthError(null);
-    await loadSummary();
     showToast('Google Calendar disconnesso.');
   };
 
@@ -238,17 +238,8 @@ export default function App() {
         }
         const drafts = buildCalendarEventDrafts(pendingAction.response);
         const createdRefs = await createGoogleCalendarEvents(token, drafts);
-        const updated = await markResponseSynced(
-          token,
-          pendingAction.response.id,
-          createdRefs
-        );
+        await markResponseSynced(pendingAction.response.id, createdRefs);
         syncedAny = true;
-        setResponses((prev) => {
-          const next = prev.map((r) => (r.id === updated.id ? updated : r));
-          setPendingSummaryCount(next.filter((r) => !r.syncedToCalendar).length);
-          return next;
-        });
         await loadOwnerData(token);
         showToast(
           `Creati ${createdRefs.length} eventi sul Google Calendar di Guido per l’uscita con ${pendingAction.response.friendName}.`
@@ -263,27 +254,22 @@ export default function App() {
         let totalCreated = 0;
         for (const group of groups) {
           const createdRefs = await createGoogleCalendarEvents(token, group.drafts);
-          await markResponseSynced(token, group.response.id, createdRefs);
+          await markResponseSynced(group.response.id, createdRefs);
           syncedAny = true;
           totalCreated += createdRefs.length;
         }
         await loadOwnerData(token);
         showToast(`Sincronizzati ${totalCreated} eventi sul Google Calendar di Guido.`);
       } else if (pendingAction.kind === 'delete-response') {
-        if (!token) {
-          setPendingAction(null);
-          return;
-        }
-        await deleteAvailabilityResponse(token, pendingAction.response.id);
-        setResponses((prev) => {
-          const next = prev.filter((r) => r.id !== pendingAction.response.id);
-          setPendingSummaryCount(next.filter((r) => !r.syncedToCalendar).length);
-          return next;
-        });
+        await deleteAvailabilityResponse(pendingAction.response.id);
+        setResponses((prev) =>
+          prev.filter((r) => r.id !== pendingAction.response.id)
+        );
         showToast(`Risposta di ${pendingAction.response.friendName} eliminata.`);
       } else if (pendingAction.kind === 'delete-calendar-event') {
         if (!token) {
           setPendingAction(null);
+          await handleSignIn();
           return;
         }
         await deleteGoogleCalendarEvent(token, pendingAction.event.id);
@@ -307,11 +293,10 @@ export default function App() {
   };
 
   const isCalendarConnected = Boolean(accessToken);
-  const displayedPendingCount = isCalendarConnected
+  const displayedPendingCount = user
     ? responses.filter((r) => !r.syncedToCalendar).length
-    : pendingSummaryCount;
+    : 0;
 
-  // Build ConfirmModal details dynamically
   let modalProps: {
     open: boolean;
     variant: 'primary' | 'danger';
@@ -402,7 +387,7 @@ export default function App() {
         onSelectSection={setActiveSection}
         pendingCount={displayedPendingCount}
         user={user}
-        isConnected={isCalendarConnected}
+        isConnected={Boolean(user)}
         copiedLink={copiedLink}
         onCopyInviteLink={handleCopyInviteLink}
         onSignOut={handleSignOut}
@@ -503,8 +488,7 @@ export default function App() {
                   onClearDates={() => setSelectedDates([])}
                   submitHandler={submitAvailabilityResponse}
                   onSubmitSuccess={(created) => {
-                    setPendingSummaryCount((c) => c + 1);
-                    if (isCalendarConnected) {
+                    if (user) {
                       setResponses((prev) => [created, ...prev]);
                     }
                   }}
@@ -525,14 +509,13 @@ export default function App() {
             isConnected={isCalendarConnected}
             isLoggingIn={isLoggingIn}
             authError={authError}
-            pendingSummaryCount={displayedPendingCount}
             responses={responses}
             isLoadingResponses={isLoadingResponses}
             events={calendarEvents}
             isLoadingEvents={isLoadingEvents}
             calendarError={calendarError}
             onSignIn={handleSignIn}
-            onRefreshEvents={() => loadOwnerData()}
+            onRefreshEvents={() => void loadOwnerData()}
             onSyncAllPending={() =>
               setPendingAction({ kind: 'sync-all-pending', responses })
             }
